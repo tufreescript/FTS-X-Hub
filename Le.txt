@@ -965,6 +965,8 @@ local ok, err = pcall(function()
                 52
             )
 
+            row.LayoutOrder = args.LayoutOrder or 0
+
             local track = make("Frame", {
                 Size = UDim2.fromOffset(44,24),
                 Position = UDim2.new(1,-54,0,14),
@@ -2805,41 +2807,82 @@ MiscTab:Button({
         return result
     end
 
-    local function tweenTo(hrp, target, speed)
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
+    -- Ground position under a point (used so pathfinding starts/ends ON the navmesh).
+    local function getGroundPosition(pos, ignore, maxDown)
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = ignore or {}
+        rp.RespectCanCollide = true
 
+        local hit = workspace:Raycast(
+            pos + Vector3.new(0, 2, 0),
+            Vector3.new(0, -(maxDown or 60), 0),
+            rp
+        )
+
+        return hit and hit.Position or nil
+    end
+
+    -- Several walkable destinations around the target (target may be inside a mesh / on a ledge).
+    local function buildDestinations(dest, ignore)
+        local list = {}
+
+        local g = getGroundPosition(dest, ignore, 60)
+        if g then
+            table.insert(list, g + Vector3.new(0, 0.5, 0))
+        end
+
+        table.insert(list, dest)
+
+        for _, radius in ipairs({4, 9}) do
+            for i = 0, 7 do
+                local angle = math.rad(i * 45)
+                local p = dest + Vector3.new(math.cos(angle) * radius, 3, math.sin(angle) * radius)
+                local gp = getGroundPosition(p, ignore, 40)
+
+                if gp and math.abs(gp.Y - dest.Y) <= 15 then
+                    table.insert(list, gp + Vector3.new(0, 0.5, 0))
+                end
+            end
+        end
+
+        return list
+    end
+
+    -- Correct standing height of the HRP above the floor (R6 / R15 / scaled characters).
+    local function getStandOffset(hum, hrp)
+        if hum and hrp and hum.FloorMaterial ~= Enum.Material.Air then
+            local rp = RaycastParams.new()
+            rp.FilterType = Enum.RaycastFilterType.Exclude
+            rp.FilterDescendantsInstances = {LocalPlayer.Character}
+
+            local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -10, 0), rp)
+            if hit then
+                local o = hrp.Position.Y - hit.Position.Y
+                if o > 1.5 and o < 8 then
+                    return o
+                end
+            end
+        end
+
+        if hum and hum.RigType == Enum.HumanoidRigType.R6 then
+            return 3
+        end
+
+        return ((hum and hum.HipHeight) or 2) + ((hrp and hrp.Size.Y / 2) or 1)
+    end
+
+    -- Normal (replicated) tween: the character is NOT anchored, so the server sees the movement
+    -- and ProximityPrompts / touches work. Velocity is zeroed every frame so gravity can't pull us down.
+    local function tweenTo(hrp, target, speed)
         if not hrp or not hrp.Parent then
             return false
         end
 
         local dist = (hrp.Position - target).Magnitude
         if dist < 0.5 then
-            return true
+            return autoCollect
         end
-
-        -- Save the Humanoid state.
-        local oldAutoRotate = hum and hum.AutoRotate
-
-        if hum then
-            hum.AutoRotate = false
-            hum:ChangeState(Enum.HumanoidStateType.Physics)
-        end
-
-        -- Create an attachment and keep the character suspended during movement.
-        local attachment = Instance.new("Attachment")
-        attachment.Name = "FTS_FlyAttachment"
-        attachment.Parent = hrp
-
-        local velocity = Instance.new("LinearVelocity")
-        velocity.Name = "FTS_FlyVelocity"
-        velocity.Attachment0 = attachment
-        velocity.RelativeTo = Enum.ActuatorRelativeTo.World
-        velocity.MaxForce = math.huge
-        velocity.VectorVelocity = Vector3.zero
-        velocity.Parent = hrp
-
-        local rotation = hrp.CFrame.Rotation
 
         local tw = TweenService:Create(
             hrp,
@@ -2848,58 +2891,58 @@ MiscTab:Button({
                 Enum.EasingStyle.Linear
             ),
             {
-                CFrame = CFrame.new(target) * rotation
+                CFrame = CFrame.new(target) * hrp.CFrame.Rotation
             }
         )
 
+        local done = false
+        tw.Completed:Once(function()
+            done = true
+        end)
+
         tw:Play()
 
-        while tw.PlaybackState == Enum.PlaybackState.Playing
-            and autoCollect
-            and hrp.Parent do
-
-            velocity.VectorVelocity = Vector3.zero
+        while not done and autoCollect and hrp.Parent do
+            hrp.AssemblyLinearVelocity = Vector3.zero
             task.wait()
         end
 
-        if tw.PlaybackState == Enum.PlaybackState.Playing then
+        if not done then
             tw:Cancel()
         end
 
-        -- Clean up movement objects.
-        if velocity.Parent then velocity:Destroy() end
-        if attachment.Parent then attachment:Destroy() end
-
-        if hum and hum.Parent then
-            hum.AutoRotate = oldAutoRotate
-            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        if hrp.Parent then
+            hrp.AssemblyLinearVelocity = Vector3.zero
         end
 
         return autoCollect
     end
 
-    -- Find a path using two agent configurations to reduce calculation time.
-    local function computePath(startPos, dests)
-        local configs = {
-            {AgentRadius = 2, AgentHeight = 5, AgentCanJump = true},
-            {AgentRadius = 1, AgentHeight = 3, AgentCanJump = true},
-        }
+    -- Find a path: 3 agent sizes for the nearest destinations, the smallest agent for the rest.
+    local pathConfigs = {
+        {AgentRadius = 2,   AgentHeight = 5, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4},
+        {AgentRadius = 1.5, AgentHeight = 4, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4},
+        {AgentRadius = 0.8, AgentHeight = 3, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4},
+    }
 
+    local function computePath(startPos, dests)
         local lastStatus = "?"
 
-        for _, dest in ipairs(dests) do
-            for _, cfg in ipairs(configs) do
-                local path = PathfindingService:CreatePath(cfg)
+        for index, dest in ipairs(dests) do
+            for cfgIndex, cfg in ipairs(pathConfigs) do
+                if index <= 2 or cfgIndex == #pathConfigs then
+                    local path = PathfindingService:CreatePath(cfg)
 
-                local okC = pcall(function()
-                    path:ComputeAsync(startPos, dest)
-                end)
+                    local okC = pcall(function()
+                        path:ComputeAsync(startPos, dest)
+                    end)
 
-                if okC and path.Status == Enum.PathStatus.Success then
-                    return path
+                    if okC and path.Status == Enum.PathStatus.Success then
+                        return path
+                    end
+
+                    lastStatus = okC and tostring(path.Status) or "ComputeAsync error"
                 end
-
-                lastStatus = okC and tostring(path.Status) or "ComputeAsync error"
             end
         end
 
@@ -2964,55 +3007,49 @@ MiscTab:Button({
             return false, "Stopped"
         end
 
-        local dests = {dest}
+        local lift = getStandOffset(hum, hrp) + hoverHeight
+        local dests = buildDestinations(dest, ignore)
+        local startPos = getGroundPosition(hrp.Position, ignore, 80) or hrp.Position
 
-        -- Find a ground position near the Scrap.
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        rp.FilterDescendantsInstances = ignore
-
-        local hit = workspace:Raycast(
-            dest + Vector3.new(0, 2, 0),
-            Vector3.new(0, -40, 0),
-            rp
-        )
-
-        if hit then
-            table.insert(dests, 1, hit.Position + Vector3.new(0, 0.5, 0))
-        end
-
-        local path, status = computePath(hrp.Position, dests)
+        local path, status = computePath(startPos, dests)
 
         if not path then
+            -- No navmesh route: only fly straight if nothing is in the way (never through walls).
+            local straight = dest + Vector3.new(0, 2, 0)
+
+            if clearLine(hrp.Position, straight, ignore) then
+                if tweenTo(hrp, straight, collectSpeed) then
+                    return true
+                end
+                return false, "Stopped"
+            end
+
             return false, "No path found (" .. tostring(status) .. ")"
         end
 
-        local lift = hum.HipHeight + hrp.Size.Y / 2 + hoverHeight
-        local waypoints = path:GetWaypoints()
-
-        for _, wp in ipairs(waypoints) do
+        for _, wp in ipairs(path:GetWaypoints()) do
             if not autoCollect or not hrp.Parent or hum.Health <= 0 then
                 return false, "Stopped"
             end
 
-            -- Jump when the waypoint requires it.
-            if wp.Action == Enum.PathWaypointAction.Jump then
-                hum.Jump = true
-            end
-
-            local target = wp.Position + Vector3.new(0, lift, 0)
-
-            local success = tweenTo(hrp, target, collectSpeed)
-
-            if not success then
+            if not tweenTo(hrp, wp.Position + Vector3.new(0, lift, 0), collectSpeed) then
                 return false, "Stopped"
             end
         end
 
+        -- Final approach to the Scrap itself when the path ended a few studs away.
+        local finalTarget = dest + Vector3.new(0, 2, 0)
+
+        if (hrp.Position - finalTarget).Magnitude > 4
+            and clearLine(hrp.Position, finalTarget, ignore) then
+            tweenTo(hrp, finalTarget, collectSpeed)
+        end
+
         return true
     end
+
 	
-	----------------------------------------------------------------
+----------------------------------------------------------------
 -- SAFE ORBIT WHEN NO PATH FOUND
 ----------------------------------------------------------------
 
@@ -3023,7 +3060,7 @@ local function orbitForScraps(hrp, hum, ignore)
 
     local center = hrp.Position
     local radius = 12
-    local lift = hum.HipHeight + hrp.Size.Y / 2 + hoverHeight
+    local lift = getStandOffset(hum, hrp) + hoverHeight
 
     local groundParams = RaycastParams.new()
     groundParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -3069,10 +3106,46 @@ end
         local prompt = scrap:FindFirstChildWhichIsA("ProximityPrompt", true)
             or (scrap.Parent and scrap.Parent:FindFirstChildWhichIsA("ProximityPrompt", true))
 
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
         if prompt then
             prompt.HoldDuration = 0
             prompt.RequiresLineOfSight = false
-            fireproximityprompt(prompt)
+
+            -- Make sure we are really inside the activation distance (the server checks it).
+            local promptPart = prompt.Parent:IsA("BasePart") and prompt.Parent or scrap
+
+            if hrp and (hrp.Position - promptPart.Position).Magnitude
+                > math.max(prompt.MaxActivationDistance - 2, 3) then
+                tweenTo(hrp, promptPart.Position + Vector3.new(0, 2, 0), collectSpeed)
+            end
+
+            for attempt = 1, 3 do
+                if not autoCollect or not scrap:IsDescendantOf(workspace) then
+                    break
+                end
+
+                pcall(function()
+                    fireproximityprompt(prompt)
+                end)
+
+                task.wait(0.15)
+
+                if not scrap:IsDescendantOf(workspace) then
+                    break
+                end
+
+                -- Fallback: simulate holding the key.
+                pcall(function()
+                    prompt:InputHoldBegin()
+                    task.wait(0.1)
+                    prompt:InputHoldEnd()
+                end)
+
+                task.wait(0.1)
+            end
+
             return true
         end
 
@@ -3083,10 +3156,11 @@ end
             return true
         end
 
+        dbg("No prompt/click on: " .. scrap:GetFullName())
         return false
     end
 
-    ----------------------------------------------------------------
+----------------------------------------------------------------
     -- AUTO SELL: Move to the nearest ScrapMachine when enough Scrap is collected.
     ----------------------------------------------------------------
 
@@ -3381,6 +3455,8 @@ end
                                 -- Reset the character.
                                 local player = Players.LocalPlayer
                                 if player.Character then
+                                    local rootPart = player.Character:FindFirstChild("HumanoidRootPart")
+                                    if rootPart then rootPart.Anchored = false end
                                     player.Character:BreakJoints()
                                 end
 
@@ -3444,6 +3520,7 @@ end
                 local hrp = char and char:FindFirstChild("HumanoidRootPart")
 
                 if hrp then
+                    hrp.Anchored = false
                     hrp.AssemblyLinearVelocity = Vector3.zero
                 end
             end)
@@ -4389,6 +4466,417 @@ SettingsTab:Button({
         end
     end
 })
+
+----------------------------------------------------------------
+-- PRESENT SYSTEM: AUTO FARM PRESENT + PRESENT ESP
+----------------------------------------------------------------
+do
+    local PathfindingService = game:GetService("PathfindingService")
+    local TweenService = game:GetService("TweenService")
+    local RunService = game:GetService("RunService")
+    local Players = game:GetService("Players")
+    local LocalPlayer = Players.LocalPlayer
+
+    ------------------------------------------------------------
+    -- Helpers: tìm present trong Workspace.Utilities.EventPresents
+    ------------------------------------------------------------
+    local function getPresentFolder()
+        local util = workspace:FindFirstChild("Utilities")
+        return util and util:FindFirstChild("EventPresents")
+    end
+
+    local function getPresentPart(obj)
+        if obj:IsA("BasePart") then
+            return obj
+        end
+        if obj:IsA("Model") then
+            return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+        end
+        return nil
+    end
+
+    local function listPresents()
+        local list = {}
+        local folder = getPresentFolder()
+
+        if folder then
+            for _, child in ipairs(folder:GetChildren()) do
+                local part = getPresentPart(child)
+                if part and part.Parent then
+                    table.insert(list, {Obj = child, Part = part})
+                end
+            end
+        end
+
+        return list
+    end
+
+    ------------------------------------------------------------
+    -- PRESENT ESP (tất cả present trong EventPresents)
+    ------------------------------------------------------------
+    local presentEspEnabled = false
+    local presentEspObjects = {}   -- [obj] = {Highlight, Billboard, Label, Part}
+
+    local function removeOnePresentESP(obj)
+        local v = presentEspObjects[obj]
+        if v then
+            if v.Highlight then v.Highlight:Destroy() end
+            if v.Billboard then v.Billboard:Destroy() end
+            presentEspObjects[obj] = nil
+        end
+    end
+
+    local function clearPresentESP()
+        for obj in pairs(presentEspObjects) do
+            removeOnePresentESP(obj)
+        end
+    end
+
+    local function addPresentESP(entry)
+        local obj, part = entry.Obj, entry.Part
+        if presentEspObjects[obj] then return end
+
+        local highlight = Instance.new("Highlight")
+        highlight.Name = "FTS_PresentESP"
+        highlight.Adornee = obj
+        highlight.FillColor = Color3.fromRGB(255, 200, 0)
+        highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+        highlight.FillTransparency = 0.35
+        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        highlight.Parent = obj
+
+        local billboard = Instance.new("BillboardGui")
+        billboard.Name = "FTS_PresentESP_GUI"
+        billboard.Adornee = part
+        billboard.Size = UDim2.fromOffset(150, 34)
+        billboard.StudsOffset = Vector3.new(0, 3, 0)
+        billboard.AlwaysOnTop = true
+        billboard.Parent = part
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.fromScale(1, 1)
+        label.BackgroundTransparency = 1
+        label.Text = obj.Name
+        label.TextColor3 = Color3.fromRGB(255, 220, 80)
+        label.TextStrokeTransparency = 0
+        label.TextSize = 13
+        label.Font = Enum.Font.GothamBold
+        label.Parent = billboard
+
+        presentEspObjects[obj] = {
+            Highlight = highlight,
+            Billboard = billboard,
+            Label = label,
+            Part = part,
+        }
+    end
+
+    local function startPresentESPLoop()
+        task.spawn(function()
+            while presentEspEnabled and gui.Parent do
+                local seen = {}
+
+                for _, entry in ipairs(listPresents()) do
+                    seen[entry.Obj] = true
+                    addPresentESP(entry)
+                end
+
+                -- Xoá ESP của present đã biến mất
+                for obj in pairs(presentEspObjects) do
+                    if not seen[obj] or not obj.Parent then
+                        removeOnePresentESP(obj)
+                    end
+                end
+
+                -- Cập nhật khoảng cách
+                local char = LocalPlayer.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+
+                for obj, v in pairs(presentEspObjects) do
+                    if root and v.Part and v.Part.Parent then
+                        local dist = math.floor((root.Position - v.Part.Position).Magnitude)
+                        v.Label.Text = obj.Name .. " [" .. dist .. "m]"
+                    end
+                end
+
+                task.wait(0.25)
+            end
+
+            clearPresentESP()
+        end)
+    end
+
+    MiscTab:Toggle({
+        Title = "Present ESP",
+        Desc = "Highlight every present in EventPresents with name and distance",
+        Value = false,
+        LayoutOrder = -10,
+
+        Callback = function(state)
+            presentEspEnabled = state
+
+            if state then
+                startPresentESPLoop()
+            else
+                clearPresentESP()
+            end
+        end,
+    })
+
+    ------------------------------------------------------------
+    -- AUTO FARM PRESENT (pathfinding + tween, né tường)
+    ------------------------------------------------------------
+    local presentFarmEnabled = false
+    local presentSkip = {}          -- [obj] = os.clock() hết hạn skip
+    local noclipConnection = nil
+
+    local function getSpeed()
+        return (type(collectSpeed) == "number" and collectSpeed) or 100
+    end
+
+    local function getHover()
+        return (type(hoverHeight) == "number" and hoverHeight) or 3
+    end
+
+    -- Noclip nhẹ khi đang farm để không bị kẹt mép tường/sàn.
+    local function setNoclip(state)
+        if noclipConnection then
+            noclipConnection:Disconnect()
+            noclipConnection = nil
+        end
+
+        if not state then return end
+
+        noclipConnection = RunService.Stepped:Connect(function()
+            local char = LocalPlayer.Character
+            if not char then return end
+
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    p.CanCollide = false
+                end
+            end
+        end)
+    end
+
+    -- Normal (replicated) tween; velocity is zeroed every frame so we never sink.
+    local function tweenStep(hrp, hum, pos, speed)
+        if not hrp or not hrp.Parent then return false end
+
+        local dist = (hrp.Position - pos).Magnitude
+        if dist < 0.3 then return true end
+
+        local tween = TweenService:Create(
+            hrp,
+            TweenInfo.new(math.max(dist / math.max(speed, 1), 0.03), Enum.EasingStyle.Linear),
+            {CFrame = CFrame.new(pos) * hrp.CFrame.Rotation}
+        )
+
+        local done = false
+        tween.Completed:Once(function()
+            done = true
+        end)
+
+        tween:Play()
+
+        while not done do
+            if not presentFarmEnabled or not hrp.Parent or hum.Health <= 0 then
+                tween:Cancel()
+                return false
+            end
+
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            task.wait()
+        end
+
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        return true
+    end
+
+    -- Go to a present: ground-based pathfinding -> tween along waypoints -> touch the present.
+    local function goToPresent(hrp, hum, char, part)
+        local dest = part.Position
+
+        local ignore = {char}
+        local folder = getPresentFolder()
+        if folder then
+            table.insert(ignore, folder)
+        end
+
+        local lift = getStandOffset(hum, hrp) + getHover()
+        local speed = getSpeed()
+
+        local dests = buildDestinations(dest, ignore)
+        local startPos = getGroundPosition(hrp.Position, ignore, 80) or hrp.Position
+        local path, status = computePath(startPos, dests)
+
+        if path then
+            for _, wp in ipairs(path:GetWaypoints()) do
+                if not presentFarmEnabled or not hrp.Parent or hum.Health <= 0 then
+                    return false, "Stopped"
+                end
+
+                if not tweenStep(hrp, hum, wp.Position + Vector3.new(0, lift, 0), speed) then
+                    return false, "Stopped"
+                end
+            end
+        elseif not clearLine(hrp.Position, dest, ignore) then
+            return false, "No path (" .. tostring(status) .. ")"
+        end
+
+        -- Final approach: go INTO the present so the touch registers on the server.
+        if (hrp.Position - dest).Magnitude > 3 and not clearLine(hrp.Position, dest, ignore) then
+            return false, "Blocked"
+        end
+
+        if not tweenStep(hrp, hum, dest, speed) then
+            return false, "Stopped"
+        end
+
+        return true
+    end
+
+    -- Kích hoạt present (touch / prompt / click).
+    local function collectPresent(entry, hrp)
+        local obj, part = entry.Obj, entry.Part
+
+        pcall(function()
+            if typeof(firetouchinterest) == "function" then
+                firetouchinterest(hrp, part, 0)
+                task.wait()
+                firetouchinterest(hrp, part, 1)
+            end
+        end)
+
+        for _, d in ipairs(obj:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                pcall(function()
+                    d.HoldDuration = 0
+                    d.RequiresLineOfSight = false
+                    fireproximityprompt(d)
+                end)
+            elseif d:IsA("ClickDetector") then
+                pcall(function()
+                    fireclickdetector(d)
+                end)
+            end
+        end
+
+        if obj ~= part then
+            for _, d in ipairs(part:GetChildren()) do
+                if d:IsA("ProximityPrompt") then
+                    pcall(function()
+                        d.HoldDuration = 0
+                        d.RequiresLineOfSight = false
+                        fireproximityprompt(d)
+                    end)
+                elseif d:IsA("ClickDetector") then
+                    pcall(function()
+                        fireclickdetector(d)
+                    end)
+                end
+            end
+        end
+    end
+
+    local function pickNearestPresent(hrp)
+        local now = os.clock()
+        local best, bestDist = nil, math.huge
+
+        for _, entry in ipairs(listPresents()) do
+            if not (presentSkip[entry.Obj] and presentSkip[entry.Obj] > now) then
+                local d = (entry.Part.Position - hrp.Position).Magnitude
+                if d < bestDist then
+                    best, bestDist = entry, d
+                end
+            end
+        end
+
+        return best
+    end
+
+    AutomaticTab:Toggle({
+        Title = "Auto Farm Present (Beta)",
+        Desc = "Pathfind + tween to every present in EventPresents while avoiding walls",
+        Value = false,
+        LayoutOrder = -10,
+
+        Callback = function(state)
+            presentFarmEnabled = state
+
+            if not state then
+                local char = LocalPlayer.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+                if hrp then
+                    hrp.Anchored = false
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                end
+
+                if hum and hum.Parent then
+                    hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+                end
+
+                return
+            end
+
+            presentSkip = {}
+
+            task.spawn(function()
+                while presentFarmEnabled and gui.Parent do
+                    local char = LocalPlayer.Character
+                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+                    if not hrp or not hum or hum.Health <= 0 then
+                        task.wait(0.5)
+                    else
+                        local entry = pickNearestPresent(hrp)
+
+                        if not entry then
+                            dbg("No present available")
+                            task.wait(1)
+                        else
+                            local okRun, reached, why = pcall(function()
+                                return goToPresent(hrp, hum, char, entry.Part)
+                            end)
+
+                            if okRun and reached then
+                                -- Stay inside the present briefly so the server registers the touch.
+                                local holdStart = os.clock()
+                                collectPresent(entry, hrp)
+                                while presentFarmEnabled and hrp.Parent
+                                    and entry.Obj.Parent and os.clock() - holdStart < 0.6 do
+                                    hrp.AssemblyLinearVelocity = Vector3.zero
+                                    task.wait()
+                                end
+                                dbg("Collected: " .. entry.Obj.Name)
+                                task.wait(0.3)
+                                -- If the present did not disappear, skip it for a while to avoid looping.
+                                presentSkip[entry.Obj] = os.clock() + 10
+                            else
+                                if okRun and why ~= "Stopped" then
+                                    dbg("Skip " .. entry.Obj.Name .. ": " .. tostring(why))
+                                end
+                                presentSkip[entry.Obj] = os.clock() + 8
+                            end
+                        end
+                    end
+
+                    task.wait()
+                end
+
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    hrp.Anchored = false
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                end
+            end)
+        end,
+    })
+end
 
     switchTab("Main")
 end)
