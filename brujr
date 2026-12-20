@@ -1,3 +1,38 @@
+
+local _fpp = fireproximityprompt
+local _fcd = fireclickdetector
+local _fti = firetouchinterest
+local _clip = setclipboard or toclipboard or (Clipboard and Clipboard.set)
+
+local setclipboard = type(_clip) == "function" and _clip or nil
+
+local function fireproximityprompt(prompt)
+    if type(_fpp) == "function" then
+        return _fpp(prompt)
+    end
+
+    -- Fallback for executors without fireproximityprompt: simulate holding the key.
+    if prompt and prompt:IsA("ProximityPrompt") then
+        prompt:InputHoldBegin()
+        task.wait((prompt.HoldDuration or 0) + 0.05)
+        prompt:InputHoldEnd()
+    end
+end
+
+local function fireclickdetector(detector, distance)
+    if type(_fcd) == "function" then
+        return _fcd(detector, distance)
+    end
+
+    error("fireclickdetector is not supported by this executor")
+end
+
+local function firetouchinterest(part1, part2, toggle)
+    if type(_fti) == "function" then
+        return _fti(part1, part2, toggle)
+    end
+end
+
 local StarterGui = game:GetService("StarterGui")
 
 local function notify(title, text, duration, buttonText, callback)
@@ -62,12 +97,31 @@ local LocalPlayer = Players.LocalPlayer
 local ok, err = pcall(function()
     local TweenService = game:GetService("TweenService")
     local UserInputService = game:GetService("UserInputService")
-    local CoreGui = game:GetService("CoreGui")
     local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-    for _, container in ipairs({playerGui, CoreGui}) do
-        local old = container:FindFirstChild("FTSHub") or container:FindFirstChild("FTSHubUI")
-        if old then old:Destroy() end
+    -- Hidden UI container when the executor provides one, otherwise PlayerGui (works everywhere).
+    local guiParent = playerGui
+
+    pcall(function()
+        if type(gethui) == "function" then
+            local hidden = gethui()
+            if hidden then
+                guiParent = hidden
+            end
+        end
+    end)
+
+    local containers = {playerGui, guiParent}
+
+    pcall(function()
+        table.insert(containers, game:GetService("CoreGui"))
+    end)
+
+    for _, container in ipairs(containers) do
+        pcall(function()
+            local old = container:FindFirstChild("FTSHub") or container:FindFirstChild("FTSHubUI")
+            if old then old:Destroy() end
+        end)
     end
 
     local C = {
@@ -116,7 +170,15 @@ local ok, err = pcall(function()
 
     local IconsV2
     pcall(function()
-        local src = game:HttpGetAsync("https://raw.githubusercontent.com/Footagesus/Icons/main/Main-v2.lua")
+        local iconUrl = "https://raw.githubusercontent.com/Footagesus/Icons/main/Main-v2.lua"
+        local okGet, src = pcall(function()
+            return game:HttpGet(iconUrl)
+        end)
+
+        if not okGet or type(src) ~= "string" then
+            src = game:HttpGetAsync(iconUrl)
+        end
+
         local loader = loadstring(src)
         if loader then
             IconsV2 = loader()
@@ -161,7 +223,7 @@ local ok, err = pcall(function()
         IgnoreGuiInset = true,
         DisplayOrder = 100,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-    }, playerGui)
+    }, guiParent)
 
     local main = make("Frame", {
         Name = "MainFrame",
@@ -1832,6 +1894,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local lockerRoomPosition = Vector3.new(-402.65, 82.18, 237.77)
 local lockerTweening = false
+local monsterTweening = false
 
 LocationTab:Button({
     Title = "Teleport to Locker Room",
@@ -2172,14 +2235,13 @@ LocationTab:Button({
 
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
-local CoreGui = game:GetService("CoreGui")
 
 local PlayerESPEnabled = false
 local PlayerESPObjects = {}
 
 local ESPFolder = Instance.new("Folder")
 ESPFolder.Name = "FTS_PlayerESP"
-ESPFolder.Parent = CoreGui
+ESPFolder.Parent = guiParent
 
 local function removePlayerESP(player)
     if PlayerESPObjects[player] then
@@ -2640,6 +2702,8 @@ MiscTab:Button({
                 local requestFunction =
                     request or http_request
                     or (syn and syn.request)
+                    or (http and http.request)
+                    or (fluxus and fluxus.request)
 
                 local response
 
@@ -4094,6 +4158,7 @@ AutomaticTab:Button({
 })
 
 
+local VirtualUser = game:GetService("VirtualUser")
 local antiAFKEnabled = true
 
 local antiAFKConnection = LocalPlayer.Idled:Connect(function()
@@ -4394,6 +4459,14 @@ SettingsTab:Button({
     Desc = "Save your current FTS HUB settings",
 
     Callback = function()
+        if type(writefile) ~= "function"
+            or type(isfolder) ~= "function"
+            or type(makefolder) ~= "function" then
+
+            notify("FTS", "Your executor does not support saving files", 4)
+            return
+        end
+
         local config = {
             -- Auto Farm
             SellThreshold = sellThreshold,
@@ -4445,6 +4518,11 @@ SettingsTab:Button({
     Desc = "Delete saved FTS HUB configuration",
 
     Callback = function()
+        if type(isfile) ~= "function" or type(delfile) ~= "function" then
+            notify("FTS", "Your executor does not support deleting files", 4)
+            return
+        end
+
         local success, err = pcall(function()
             local configPath = "FTS HUB/config.json"
 
