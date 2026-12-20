@@ -1,8 +1,16 @@
-
+----------------------------------------------------------------
+-- EXECUTOR COMPATIBILITY LAYER
+-- Missing functions are replaced with safe fallbacks so the hub loads everywhere.
+----------------------------------------------------------------
 local _fpp = fireproximityprompt
 local _fcd = fireclickdetector
 local _fti = firetouchinterest
-local _clip = setclipboard or toclipboard or (Clipboard and Clipboard.set)
+local _clip = setclipboard or toclipboard
+pcall(function()
+    if not _clip and Clipboard and Clipboard.set then
+        _clip = Clipboard.set
+    end
+end)
 
 local setclipboard = type(_clip) == "function" and _clip or nil
 
@@ -103,7 +111,7 @@ local ok, err = pcall(function()
     local guiParent = playerGui
 
     pcall(function()
-        if type(gethui) == "function" then
+        if not UserInputService.TouchEnabled and type(gethui) == "function" then
             local hidden = gethui()
             if hidden then
                 guiParent = hidden
@@ -241,7 +249,7 @@ local ok, err = pcall(function()
     stroke(main, 0.8, 1.2)
 
     make("UISizeConstraint", {
-        MinSize = Vector2.new(320, 360),
+        MinSize = Vector2.new(280, 220),
         MaxSize = Vector2.new(1100, 850),
     }, main)
 
@@ -321,7 +329,7 @@ local ok, err = pcall(function()
                     and workspace.CurrentCamera.ViewportSize
                     or Vector2.new(1280,720)
 
-                local minX, minY = 320, 360
+                local minX, minY = 280, 220
                 local maxX = math.min(1100, viewport.X - 16)
                 local maxY = math.min(850, viewport.Y - 16)
 
@@ -1781,6 +1789,7 @@ ShoppingTab:Button({
     end,
 })
 
+do
 ----------------------------------------------------------------
 -- COLOR CUSTOMIZATION
 ----------------------------------------------------------------
@@ -1882,15 +1891,17 @@ ShoppingTab:Button({
     end
 })
 
+
+end
+
+local PathfindingService
+do
 ----------------------------------------------------------------
 -- LOCATION: TELEPORT TO LOCKER ROOM
 ----------------------------------------------------------------
 
-local PathfindingService = game:GetService("PathfindingService")
-local TweenService = game:GetService("TweenService")
-local Players = game:GetService("Players")
+PathfindingService = game:GetService("PathfindingService")
 
-local LocalPlayer = Players.LocalPlayer
 
 local lockerRoomPosition = Vector3.new(-402.65, 82.18, 237.77)
 local lockerTweening = false
@@ -2170,6 +2181,9 @@ LocationTab:Button({
     end,
 })
 	
+
+end
+
 	  MiscTab:Toggle({
         Title = "Monster ESP + Model",
         Desc = "Highlights all monsters",
@@ -2229,12 +2243,11 @@ LocationTab:Button({
         end,
     })
 	
-	----------------------------------------------------------------
+	do
+----------------------------------------------------------------
 -- MISC: PLAYER ESP
 ----------------------------------------------------------------
 
-local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
 
 local PlayerESPEnabled = false
 local PlayerESPObjects = {}
@@ -2369,6 +2382,9 @@ Players.PlayerRemoving:Connect(function(player)
     removePlayerESP(player)
 end)
 
+
+end
+
 ----------------------------------------------------------------
 -- MISC: OPEN CAMERA
 ----------------------------------------------------------------
@@ -2415,16 +2431,15 @@ MiscTab:Button({
     end,
 })
 
+local flySpeed
+do
 ----------------------------------------------------------------
 -- MISC: FLY SYSTEM (PC + MOBILE)
 ----------------------------------------------------------------
 
-local UserInputService = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
-local Players = game:GetService("Players")
 
 local flyEnabled = false
-local flySpeed = 50
+flySpeed = 50
 
 local flyConnection
 local flyBG
@@ -2672,15 +2687,16 @@ MiscTab:Toggle({
     end,
 })
 
+
+end
+
 ----------------------------------------------------------------
 -- MISC: SERVER HOP & REJOIN
 ----------------------------------------------------------------
 
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
-local Players = game:GetService("Players")
 
-local LocalPlayer = Players.LocalPlayer
 
 local hopping = false
 
@@ -2699,11 +2715,14 @@ MiscTab:Button({
                     .. game.PlaceId
                     .. "/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true"
 
-                local requestFunction =
-                    request or http_request
-                    or (syn and syn.request)
-                    or (http and http.request)
-                    or (fluxus and fluxus.request)
+                local requestFunction = request or http_request
+
+                pcall(function()
+                    requestFunction = requestFunction
+                        or (syn and syn.request)
+                        or (http and http.request)
+                        or (fluxus and fluxus.request)
+                end)
 
                 local response
 
@@ -2768,21 +2787,21 @@ MiscTab:Button({
     end,
 })
 
+local autoCollect, collectSpeed, hoverHeight, skipped, dbg, clearLine, getGroundPosition, buildDestinations, getStandOffset, computePath, sellThreshold
+do
     ----------------------------------------------------------------
     -- AUTO COLLECT SCRAPS (Fast tween movement, elevated movement, wall avoidance)
     ----------------------------------------------------------------
 
-    local PathfindingService = game:GetService("PathfindingService")
-    local StarterGui = game:GetService("StarterGui")
 
     local DEBUG_NOTIFY = true      -- Set to false to disable on-screen notifications.
-    local autoCollect = false
-    local collectSpeed = 100       -- Tween speed in studs per second (Settings tab).
-    local hoverHeight = 3          -- Character height during tween movement (Settings tab).
-    local skipped = {}             -- [part] = expiration time.
+    autoCollect = false
+    collectSpeed = 100       -- Tween speed in studs per second (Settings tab).
+    hoverHeight = 3          -- Character height during tween movement (Settings tab).
+    skipped = {}             -- [part] = expiration time.
     local lastNotify = 0
 
-    local function dbg(msg)
+    function dbg(msg)
         print("[FTS] " .. msg)
 
         if DEBUG_NOTIFY and os.clock() - lastNotify > 1 then
@@ -2833,7 +2852,7 @@ MiscTab:Button({
         Vector3.new(0, 0, -1.2),
     }
 
-    local function clearLine(a, b, ignore)
+    function clearLine(a, b, ignore)
         rayParams.FilterDescendantsInstances = ignore
 
         local dir = b - a
@@ -2872,7 +2891,7 @@ MiscTab:Button({
     end
 
     -- Ground position under a point (used so pathfinding starts/ends ON the navmesh).
-    local function getGroundPosition(pos, ignore, maxDown)
+    function getGroundPosition(pos, ignore, maxDown)
         local rp = RaycastParams.new()
         rp.FilterType = Enum.RaycastFilterType.Exclude
         rp.FilterDescendantsInstances = ignore or {}
@@ -2888,7 +2907,7 @@ MiscTab:Button({
     end
 
     -- Several walkable destinations around the target (target may be inside a mesh / on a ledge).
-    local function buildDestinations(dest, ignore)
+    function buildDestinations(dest, ignore)
         local list = {}
 
         local g = getGroundPosition(dest, ignore, 60)
@@ -2914,7 +2933,7 @@ MiscTab:Button({
     end
 
     -- Correct standing height of the HRP above the floor (R6 / R15 / scaled characters).
-    local function getStandOffset(hum, hrp)
+    function getStandOffset(hum, hrp)
         if hum and hrp and hum.FloorMaterial ~= Enum.Material.Air then
             local rp = RaycastParams.new()
             rp.FilterType = Enum.RaycastFilterType.Exclude
@@ -2989,7 +3008,7 @@ MiscTab:Button({
         {AgentRadius = 0.8, AgentHeight = 3, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4},
     }
 
-    local function computePath(startPos, dests)
+    function computePath(startPos, dests)
         local lastStatus = "?"
 
         for index, dest in ipairs(dests) do
@@ -3229,7 +3248,7 @@ end
     ----------------------------------------------------------------
 
     local autoSell = true
-    local sellThreshold = 5
+    sellThreshold = 5
     local collectedCount = 0
     local pendingPick = {}
     local nextSellTry = 0
@@ -3591,6 +3610,10 @@ end
         end,
     })
 	
+
+end
+
+do
 ----------------------------------------------------------------
 -- BTM: NOCLIP TWEEN AUTO PLAYER ATTACK
 ----------------------------------------------------------------
@@ -4149,6 +4172,9 @@ AutomaticTab:Toggle({
     end,
 })
 
+
+end
+
 AutomaticTab:Button({
     Title = "Safe Zone",
     Desc = "Move to a safe zone to avoid getting killed",
@@ -4180,13 +4206,15 @@ SettingsTab:Toggle({
     end,
 })
 	
-	    ----------------------------------------------------------------
+	local fullBrightEnabled, walkSpeedEnabled, desiredSpeed, fastInteractEnabled
+do
+    ----------------------------------------------------------------
     -- SETTINGS: FULL BRIGHT
     ----------------------------------------------------------------
 
     local Lighting = game:GetService("Lighting")
 
-    local fullBrightEnabled = false
+    fullBrightEnabled = false
     local originalLighting = {}
 
     local function setFullBright(state)
@@ -4236,8 +4264,8 @@ SettingsTab:Toggle({
     -- SETTINGS: WALK SPEED
     ----------------------------------------------------------------
 
-    local walkSpeedEnabled = false
-    local desiredSpeed = 100
+    walkSpeedEnabled = false
+    desiredSpeed = 100
 
     local speedConnection = nil
     local currentHumanoid = nil
@@ -4295,7 +4323,7 @@ SettingsTab:Toggle({
 -- SETTINGS: FAST SCRAPS & BUTTON INTERACT
 ----------------------------------------------------------------
 
-local fastInteractEnabled = false
+fastInteractEnabled = false
 local originalHoldDurations = {}
 
 local function isTargetPrompt(prompt)
@@ -4385,6 +4413,9 @@ SettingsTab:Toggle({
     end,
 })
 
+
+end
+
     SettingsTab:Slider({
         Title = "Walk Speed Amount",
         Desc = "Adjust your movement speed (16 - 300)",
@@ -4452,7 +4483,6 @@ SettingsTab:Toggle({
 -- SAVE CONFIG
 ----------------------------------------------------------------
 
-local HttpService = game:GetService("HttpService")
 
 SettingsTab:Button({
     Title = "Save Config",
@@ -4549,11 +4579,6 @@ SettingsTab:Button({
 -- PRESENT SYSTEM: AUTO FARM PRESENT + PRESENT ESP
 ----------------------------------------------------------------
 do
-    local PathfindingService = game:GetService("PathfindingService")
-    local TweenService = game:GetService("TweenService")
-    local RunService = game:GetService("RunService")
-    local Players = game:GetService("Players")
-    local LocalPlayer = Players.LocalPlayer
 
     ------------------------------------------------------------
     -- Helpers: tìm present trong Workspace.Utilities.EventPresents
@@ -4961,6 +4986,12 @@ end)
 
 if not ok then
     warn("[FTS ERROR] " .. tostring(err))
+
+    pcall(function()
+        if setclipboard then
+            setclipboard("[FTS ERROR] " .. tostring(err))
+        end
+    end)
 
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
