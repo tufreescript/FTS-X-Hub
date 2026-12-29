@@ -3136,6 +3136,11 @@ local ok, err = pcall(function()
             CFrame.new(-169.96907, 95.8377533, 318.237854, -0.677058935, -1.67131731e-08, -0.735928833, -1.93150362e-09, 1, -2.09333173e-08, 0.735928833, -1.27516397e-08, -0.677058935),
         }
 
+        local COIN_SCAN_ROUTE = {
+            CFrame.new(-301.951263, 92.0733032, 310.610657, -0.999997616, 5.39170415e-08, 0.00218763971, 5.38259712e-08, 1, -4.16882173e-08, -0.00218763971, -4.15703667e-08, -0.999997616),
+            CFrame.new(-301.951263, 92.0733032, 310.610657, -0.999997616, 5.39170415e-08, 0.00218763971, 5.38259712e-08, 1, -4.16882173e-08, -0.00218763971, -4.15703667e-08, -0.999997616),
+        }
+
         local function setSellNoclip(char, enabled, savedCollision)
             if not char then return end
             if enabled then
@@ -3199,6 +3204,36 @@ local ok, err = pcall(function()
             end
 
             return autoCollect
+        end
+
+        local function moveToCoinScanArea()
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+            if not autoCollect or not hrp or not hum or hum.Health <= 0 then
+                return false
+            end
+
+            local savedCollision = {}
+            setSellNoclip(char, true, savedCollision)
+
+            for i, cf in ipairs(COIN_SCAN_ROUTE) do
+                if not autoCollect or not hrp.Parent or hum.Health <= 0 then
+                    setSellNoclip(char, false, savedCollision)
+                    return false
+                end
+
+                dbg("Tweening to Scrap scan point " .. i .. "/" .. #COIN_SCAN_ROUTE)
+                if not tweenToCFrame(hrp, cf, collectSpeed) then
+                    setSellNoclip(char, false, savedCollision)
+                    return false
+                end
+                task.wait(0.2)
+            end
+
+            setSellNoclip(char, false, savedCollision)
+            return true
         end
 
         local function updatePending()
@@ -3450,6 +3485,8 @@ local ok, err = pcall(function()
                         return
                     end
 
+                    moveToCoinScanArea()
+                    task.wait(0.3)
                     getScrapList(true)
 
                     while autoCollect and gui.Parent do
@@ -3471,6 +3508,8 @@ local ok, err = pcall(function()
                                     dbg("Activating QuickPlay to continue farming")
                                     activateQuickPlay()
                                     task.wait(1)
+                                    moveToCoinScanArea()
+                                    task.wait(0.3)
                                     getScrapList(true)
                                 else
                                     nextSellTry = os.clock() + 10
@@ -4660,11 +4699,16 @@ local ok, err = pcall(function()
         })
 
         ------------------------------------------------------------
-        -- AUTO FARM PRESENT (QuickPlay + Pathfinding + Hold E, no explore)
+        -- AUTO FARM PRESENT (QuickPlay + Route Tween + AI Pathfinding + Hold E, bỏ qua Blocked)
         ------------------------------------------------------------
         local presentFarmEnabled = false
         local presentSkip = {}
         local noclipConnection = nil
+
+        local PRESENT_START_ROUTE = {
+            CFrame.new(-272.644928, 92.1506958, 311.633942, 0.0755484402, -2.03409698e-08, -0.997142136, 1.98139887e-08, 1, -1.88980618e-08, 0.997142136, -1.83296436e-08, 0.0755484402),
+            CFrame.new(-233.431046, 92.0733032, 301.970886, -0.0237652771, -8.5232017e-08, -0.999717593, -1.88765625e-08, 1, -8.48073682e-08, 0.999717593, 1.68557595e-08, -0.0237652771),
+        }
 
         local function setNoclip(state)
             if noclipConnection then
@@ -4684,6 +4728,62 @@ local ok, err = pcall(function()
                     end
                 end
             end)
+        end
+
+        local function tweenToPresentCFrame(hrp, hum, targetCF, speed)
+            if not hrp or not hrp.Parent then return false end
+
+            local dist = (hrp.Position - targetCF.Position).Magnitude
+            if dist < 0.3 then return true end
+
+            local tween = TweenService:Create(
+                hrp,
+                TweenInfo.new(math.max(dist / math.max(speed, 1), 0.03), Enum.EasingStyle.Linear),
+                {CFrame = targetCF}
+            )
+
+            local done = false
+            tween.Completed:Once(function()
+                done = true
+            end)
+
+            tween:Play()
+
+            while not done do
+                if not presentFarmEnabled or not hrp.Parent or hum.Health <= 0 then
+                    tween:Cancel()
+                    return false
+                end
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                task.wait()
+            end
+
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            return true
+        end
+
+        local function runPresentStartRoute()
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+            if not presentFarmEnabled or not hrp or not hum or hum.Health <= 0 then
+                return false
+            end
+
+            for i, cf in ipairs(PRESENT_START_ROUTE) do
+                if not presentFarmEnabled or not hrp.Parent or hum.Health <= 0 then
+                    return false
+                end
+
+                dbg("Tweening to Present start point " .. i .. "/" .. #PRESENT_START_ROUTE)
+                if not tweenToPresentCFrame(hrp, hum, cf, PRESENT_TWEEN_SPEED) then
+                    return false
+                end
+                task.wait(0.15)
+            end
+
+            return true
         end
 
         local function tweenStep(hrp, hum, pos, speed, ignore)
@@ -4779,11 +4879,8 @@ local ok, err = pcall(function()
                 end
             end
 
-            if (hrp.Position - dest).Magnitude > 3 and not clearLine(hrp.Position, dest, ignore) then
-                return false, "Blocked"
-            end
-
-            if not tweenStep(hrp, hum, dest, speed, ignore) then
+            -- Bỏ qua cảnh báo "Blocked": vẫn tween thẳng tới đích
+            if not tweenToPresentCFrame(hrp, hum, CFrame.new(dest) * hrp.CFrame.Rotation, speed) then
                 return false, "Stopped"
             end
 
@@ -4902,7 +4999,7 @@ local ok, err = pcall(function()
 
         AutomaticTab:Toggle({
             Title = "Auto Farm Present (Beta)",
-            Desc = "QuickPlay portal, tween speed 40, hover 1, hold E",
+            Desc = "QuickPlay portal, route tween, AI pathfinding, hold E",
             Value = false,
             LayoutOrder = -10,
 
@@ -4932,6 +5029,7 @@ local ok, err = pcall(function()
                 task.spawn(function()
                     activatePresentQuickPlay()
                     task.wait(1)
+                    runPresentStartRoute()
 
                     while presentFarmEnabled and gui.Parent do
                         local char = LocalPlayer.Character
@@ -4947,6 +5045,7 @@ local ok, err = pcall(function()
                                 dbg("No uncollected present - using QuickPlay")
                                 activatePresentQuickPlay()
                                 task.wait(1.2)
+                                runPresentStartRoute()
                             else
                                 local okRun, reached, why = pcall(function()
                                     return goToPresent(hrp, hum, char, entry.Part)
@@ -4966,7 +5065,7 @@ local ok, err = pcall(function()
                                     presentSkip[entry.Obj] = os.clock() + 10
                                 else
                                     local whyStr = tostring(why or "")
-                                    if okRun and whyStr ~= "Stopped" then
+                                    if okRun and whyStr ~= "Stopped" and whyStr ~= "Blocked" then
                                         dbg("Skip " .. entry.Obj.Name .. ": " .. whyStr)
                                     end
                                     presentSkip[entry.Obj] = os.clock() + 8
