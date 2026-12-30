@@ -2690,7 +2690,7 @@ local ok, err = pcall(function()
         local DEBUG_NOTIFY = true
         autoCollect = false
         collectSpeed = 100
-        hoverHeight = 3
+        hoverHeight = 1
         skipped = {}
         local lastNotify = 0
 
@@ -3138,7 +3138,7 @@ local ok, err = pcall(function()
 
         local COIN_SCAN_ROUTE = {
             CFrame.new(-301.951263, 92.0733032, 310.610657, -0.999997616, 5.39170415e-08, 0.00218763971, 5.38259712e-08, 1, -4.16882173e-08, -0.00218763971, -4.15703667e-08, -0.999997616),
-            CFrame.new(-301.951263, 92.0733032, 310.610657, -0.999997616, 5.39170415e-08, 0.00218763971, 5.38259712e-08, 1, -4.16882173e-08, -0.00218763971, -4.15703667e-08, -0.999997616),
+            CFrame.new(-302.204559, 92.0730286, 376.767334, -0.996281624, 0, 0.0861566216, 0, 1, 0, -0.0861566216, 0, -0.996281624),
         }
 
         local function setSellNoclip(char, enabled, savedCollision)
